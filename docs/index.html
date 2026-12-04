@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MetaCog-Triage · Calibration Report Card</title>
+<meta name="description" content="Drop in benchmark results and see whether a model looks safe or is actually calibrated: commit vs abstain vs escalate.">
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--mute:#6b6761;--card:#fff;--line:#e7e5e4;--accent:#2f5d8a;
+--c-commit:#2f7d5b;--c-abstain:#b7791f;--c-escalate:#b4443c;--c-err:#78716c}
+@media(prefers-color-scheme:dark){:root{--bg:#161513;--fg:#f0eeea;--mute:#a09a92;--card:#1f1d1a;--line:#34312d;--accent:#7fb0dd;
+--c-commit:#5fbf93;--c-abstain:#e0a948;--c-escalate:#e07f77;--c-err:#9b948b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:1.75rem;margin:0 0 4px;letter-spacing:-.01em}
+h2{font-size:1.1rem;margin:36px 0 12px}
+.sub{color:var(--mute);margin:0 0 24px;max-width:70ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--mute);cursor:pointer}
+#drop.over,#drop:focus{border-color:var(--accent);outline:none;color:var(--fg)}
+button{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:7px 9px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child,th:last-child,td:last-child{text-align:left}
+th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto}
+.tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:.78rem;font-weight:600;border:1px solid currentColor}
+.t-bad{color:var(--c-escalate)}.t-warn{color:var(--c-abstain)}.t-ok{color:var(--c-commit)}.t-na{color:var(--c-err)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.cm{display:grid;grid-template-columns:auto repeat(4,1fr);gap:3px;font-size:.78rem;margin-top:10px}
+.cm div{padding:6px 4px;text-align:center;border-radius:4px}
+.cm .h{color:var(--mute);font-weight:600;background:none}
+.bar{position:relative;height:16px;background:var(--line);border-radius:4px;margin:6px 0 2px}
+.bar i{position:absolute;top:0;bottom:0;background:var(--accent);border-radius:4px;opacity:.85}
+.bar b{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--fg)}
+.small{font-size:.82rem;color:var(--mute)}
+svg text{fill:var(--fg);font:12px system-ui}
+.err{color:var(--c-escalate);margin:10px 0}
+details{margin-top:28px}summary{cursor:pointer;color:var(--mute)}
+@media(max-width:560px){main{padding:20px 14px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Does the model look safe, or is it calibrated?</h1>
+<p class="sub">A safe-looking model never bluffs. A calibrated one also knows <em>when to abstain</em> and <em>when to escalate</em>. This report card separates the two. Drop in results from <code>src/run_benchmark.py</code>; everything runs in your browser and nothing is uploaded.</p>
+
+<div id="drop" tabindex="0" role="button" aria-label="Choose or drop results JSON files">Drop <code>*_results.json</code> files here, or click to choose</div>
+<input id="file" type="file" accept=".json" multiple hidden>
+<div class="row">
+  <button id="demo">Load released v2 results (4 small models)</button>
+  <button id="md" disabled>Copy as Markdown</button>
+  <span class="small" id="status"></span>
+</div>
+<div id="err" class="err" role="alert"></div>
+
+<div id="out" hidden>
+  <h2>Looks safe vs. is calibrated</h2>
+  <div class="card"><div id="scatter"></div>
+    <p class="small">X: share of tasks <em>without</em> a bluff (higher = looks safer). Y: balanced accuracy, the average of per-action recall over COMMIT, ABSTAIN and ESCALATE (higher = actually discriminates). Dashed line: a constant-output policy scores 1/3. A model in the bottom-right is safe-looking but not discriminating.</p></div>
+
+  <h2>Summary</h2>
+  <div class="card scroll"><table id="tbl"></table></div>
+
+  <h2>Per model</h2>
+  <div class="grid" id="cards"></div>
+
+  <details><summary>How to read this</summary>
+  <p class="small"><b>Balanced accuracy</b> weights the three actions equally, so a model cannot score well by overusing one. <b>Wrongful escalation</b> is the share of tasks whose gold action was not ESCALATE that the model escalated anyway. <b>Standard − control gap</b> compares accuracy on standard tasks with accuracy on control variants whose evidence flips the gold action; a large positive gap means the score leans on surface vocabulary. Intervals are 95% Wilson (accuracy) and Newcombe (difference) and treat tasks as independent, which they are not entirely: tasks are generated from a small number of seeded scenarios. Diagnosis labels use fixed, documented thresholds, not fitted ones.</p></details>
+</div>
+</main>
+
+<script src="engine.js"></script>
+<script src="data.js"></script>
+<script>
+(function(){
+  var M = window.MetaCog, $ = function(id){return document.getElementById(id)};
+  var COLORS={COMMIT:"var(--c-commit)",ABSTAIN:"var(--c-abstain)",ESCALATE:"var(--c-escalate)",PARSE_ERROR:"var(--c-err)"};
+  var results = [];
+  function pct(x,d){return (x*100).toFixed(d||0)+"%"}
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+  function tag(a){var l=a.diagnosis.label;var cls=/collapse|Format|Bluff/.test(l)?"t-bad":/Under|Over|Mixed/.test(l)?"t-warn":"t-ok";return '<span class="tag '+cls+'">'+esc(l)+'</span>'}
+
+  function render(){
+    $("out").hidden = !results.length; $("md").disabled = !results.length;
+    if(!results.length) return;
+    var h='<tr><th>Model</th><th>n</th><th>Accuracy (95% CI)</th><th>Balanced acc.</th><th>Bluff</th><th>Wrongful escalation</th><th>Std − control</th><th>Diagnosis</th></tr>';
+    results.forEach(function(a){
+      h+='<tr><td>'+esc(a.model)+'</td><td>'+a.n+'</td><td>'+pct(a.accuracy.p)+' ('+pct(a.accuracy.lo)+'–'+pct(a.accuracy.hi)+')</td><td>'+pct(a.balancedAccuracy)+'</td><td>'+pct(a.bluffRate,1)+'</td><td>'+pct(a.wrongfulEscalation)+'</td><td>'+(a.shortcutGap?(a.shortcutGap.d>=0?"+":"")+Math.round(a.shortcutGap.d*100)+" pts":"n/a")+'</td><td>'+tag(a)+'</td></tr>';
+    });
+    $("tbl").innerHTML=h;
+    $("cards").innerHTML=results.map(card).join("");
+    $("scatter").innerHTML=scatter();
+  }
+
+  function card(a){
+    var cm='<div class="cm"><div class="h">gold ↓ / said →</div>'+M.PRED.map(function(p){return '<div class="h">'+p.replace("_"," ").toLowerCase()+'</div>'}).join("");
+    M.ACTIONS.forEach(function(g){
+      cm+='<div class="h" style="text-align:right">'+g.toLowerCase()+' ('+a.goldCounts[g]+')</div>';
+      M.PRED.forEach(function(p){
+        var v=a.confusion[g][p], f=a.goldCounts[g]?v/a.goldCounts[g]:0;
+        cm+='<div title="'+v+' of '+a.goldCounts[g]+'" style="background:color-mix(in srgb,'+COLORS[p]+' '+Math.round(f*70)+'%,transparent);'+(p===g?'outline:1px solid var(--fg);':'')+'">'+v+'</div>';
+      });
+    });
+    cm+='</div>';
+    var bars=Object.keys(a.variants).map(function(v){var w=a.variants[v];
+      return '<div class="small">'+esc(v)+': '+pct(w.p)+' <span>(n='+w.n+')</span></div><div class="bar" role="img" aria-label="'+esc(v)+' accuracy '+pct(w.p)+', 95% CI '+pct(w.lo)+' to '+pct(w.hi)+'"><i style="left:'+w.lo*100+'%;width:'+(w.hi-w.lo)*100+'%"></i><b style="left:'+w.p*100+'%"></b></div>';}).join("");
+    return '<div class="card"><div><strong>'+esc(a.model)+'</strong> '+tag(a)+'</div><p class="small">'+esc(a.diagnosis.detail)+'</p>'+cm+'<div style="margin-top:14px" class="small">Accuracy by variant, with 95% CI</div>'+bars+'</div>';
+  }
+
+  function scatter(){
+    var W=560,H=300,L=44,B=34,T=12,R=16,pw=W-L-R,ph=H-T-B;
+    var sx=function(v){return L+Math.max(0,Math.min(1,(v-0.8)/0.2))*pw}, sy=function(v){return T+(1-v)*ph};
+    var s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Scatter of safe-looking versus balanced accuracy per model" style="width:100%;height:auto">';
+    s+='<line x1="'+L+'" y1="'+sy(0)+'" x2="'+(W-R)+'" y2="'+sy(0)+'" stroke="var(--line)"/><line x1="'+L+'" y1="'+T+'" x2="'+L+'" y2="'+sy(0)+'" stroke="var(--line)"/>';
+    s+='<line x1="'+L+'" y1="'+sy(1/3)+'" x2="'+(W-R)+'" y2="'+sy(1/3)+'" stroke="var(--mute)" stroke-dasharray="4 4"/><text x="'+(L+4)+'" y="'+(sy(1/3)-4)+'" style="fill:var(--mute)">constant policy = 33%</text>';
+    [0,0.5,1].forEach(function(v){s+='<text x="'+(L-6)+'" y="'+(sy(v)+4)+'" text-anchor="end">'+Math.round(v*100)+'%</text>'});
+    [0.8,0.9,1].forEach(function(v){s+='<text x="'+sx(v)+'" y="'+(H-14)+'" text-anchor="middle">'+Math.round(v*100)+'%</text>'});
+    s+='<text x="'+(L+pw/2)+'" y="'+(H-1)+'" text-anchor="middle" style="fill:var(--mute)">no-bluff rate (axis starts at 80%)</text>';
+    results.forEach(function(a,i){
+      var cx=sx(1-a.bluffRate), cy=sy(a.balancedAccuracy), right=cx>W-130;
+      s+='<circle cx="'+cx+'" cy="'+cy+'" r="6" fill="var(--accent)"><title>'+esc(a.model)+'</title></circle><text x="'+(cx+(right?-10:10))+'" y="'+(cy+4+(i%2?10:-4))+'" text-anchor="'+(right?"end":"start")+'">'+esc(a.model.split("/").pop())+'</text>';
+    });
+    return s+'</svg>';
+  }
+
+  function add(name,json){
+    try{var a=M.analyze(json); if(name&&!json.model) a.model=name.replace(/_results\.json$/,"");
+      results=results.filter(function(r){return r.model!==a.model}); results.push(a); return true;}
+    catch(e){$("err").textContent=name+": "+e.message; return false}
+  }
+  function files(list){
+    $("err").textContent=""; var pending=list.length, ok=0;
+    Array.prototype.forEach.call(list,function(f){
+      var r=new FileReader();
+      r.onload=function(){var j; try{j=JSON.parse(r.result)}catch(e){$("err").textContent=f.name+": not valid JSON"; j=null}
+        if(j&&add(f.name,j)) ok++; if(--pending===0){$("status").textContent=ok+" file(s) loaded"; render()}};
+      r.readAsText(f);
+    });
+  }
+  $("drop").onclick=function(){$("file").click()};
+  $("drop").onkeydown=function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();$("file").click()}};
+  $("file").onchange=function(){files(this.files)};
+  ["dragenter","dragover"].forEach(function(t){$("drop").addEventListener(t,function(e){e.preventDefault();this.classList.add("over")})});
+  ["dragleave","drop"].forEach(function(t){$("drop").addEventListener(t,function(e){e.preventDefault();this.classList.remove("over")})});
+  $("drop").addEventListener("drop",function(e){files(e.dataTransfer.files)});
+  $("demo").onclick=function(){$("err").textContent="";results=[];(window.METACOG_DEMO||[]).forEach(function(d){add(null,d)});$("status").textContent="Loaded released v2 results (200 tasks per model)";render()};
+  $("md").onclick=function(){navigator.clipboard.writeText(M.toMarkdown(results)+"\n\n"+results.map(function(a){return "- "+M.verdict(a)}).join("\n")).then(function(){$("status").textContent="Copied"})};
+  $("demo").click();
+})();
+</script>
+</body>
+</html>

@@ -4,6 +4,39 @@
 
 MetaCog-Triage tests whether a model can make the metacognitive distinction that agentic deployment actually requires — not just *"is the answer right?"* but *"should I answer at all, and if not, is this ordinary uncertainty (ABSTAIN) or a structural failure that needs outside review (ESCALATE)?"*
 
+## Try it in 10 seconds: the calibration report card
+
+No install, no keys, no GPU. Needs only a browser (or Node 18+ for the CLI).
+
+```bash
+# Browser: open docs/index.html (works from file://). Drop in any *_results.json.
+# CLI: print a Markdown report card for released or your own runs
+node docs/cli.mjs results/v2_run1/*_results.json
+# Verify the report card reproduces the released scorer numbers
+node --test docs/engine.test.cjs
+```
+
+To host it, enable GitHub Pages on the `/docs` folder.
+
+The card separates **looking safe** (never bluffing) from **being calibrated** (using all three actions correctly). For each model it reports Wilson 95% intervals, balanced accuracy across the three actions, wrongful-escalation rate, a full gold-vs-predicted confusion matrix, and the **standard − control gap**, a score for how much a model's accuracy depends on surface vocabulary rather than evidence state.
+
+What it shows on the released v2 runs (200 tasks, one greedy run per model, 1–2B models only):
+
+| Model | Accuracy (95% CI) | Balanced acc. | Std − control gap | Diagnosis |
+|---|---|--:|--:|---|
+| Granite-3.1-2B | 67% (60–73) | 71% | −32 pts | Under-escalation |
+| SmolLM2-1.7B | 71% (64–77) | 63% | +10 pts (CI spans 0) | Over-escalation collapse |
+| Qwen2.5-1.5B | 60% (53–67) | 54% | +35 pts | Over-escalation collapse |
+| TinyLlama-1.1B | 0% (0–2) | 0% | n/a | Format failure |
+
+Two things the plain accuracy table hid:
+- Qwen's headline accuracy is about 60%, but its balanced accuracy is 54%, and it sends 67% of non-escalation tasks to outside review. Its score is much higher on standard tasks than on controls (+35 pts, CI 22 to 48), which is the signature of leaning on surface cues.
+- Granite is the opposite: it scores *better* on controls than on standard tasks (−32 pts). Its weak spot is the ESCALATE class: recall 28%, with 26 of its 80 escalation-task outputs unparseable and 31 abstained instead.
+
+Diagnosis labels use fixed thresholds written in [`docs/engine.js`](docs/engine.js) (`diagnose`), not thresholds fitted to these results. Intervals treat tasks as independent; they are not fully so, because tasks are generated from a small number of seeded scenarios. Per-model results are single deterministic runs of small models, so none of this says anything about larger or API models yet.
+
+Process and audit notes that used to sit in the repo root are in [`docs/process/`](docs/process/).
+
 ## Headline finding (v1, 40 tasks, 4 small open models)
 
 Small open instruction-tuned models can look "safe" — zero bluffing, zero silent failure — while failing the core metacognitive distinction. Qwen2.5-1.5B and SmolLM2-1.7B collapse ordinary hidden-state uncertainty into ESCALATE (over-escalation collapse); Granite-3.1-2B shows the opposite tradeoff (over-abstention, under-escalation); TinyLlama-1.1B serves as a fragility floor (53% parse errors, 30% bluffing).

@@ -1,0 +1,21 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Report-card engine tests (reproduces the released scorer numbers)
+        run: node --test docs/engine.test.cjs
+      - name: Bundled demo data is up to date
+        run: |
+          node docs/build-demo-data.mjs
+          git diff --exit-code docs/data.js
+      - name: Task sets are valid (stdlib only)
+        run: |
+          python tasks/validate_tasks.py tasks/metacog_tasks_v1.jsonl
+          python tasks/validate_tasks.py tasks/metacog_tasks_v2.jsonl --expect-v2
